@@ -25,10 +25,18 @@ index 73cf613..9fee7da 100644
          zigtarget = target_config.zigtarget
  
 diff --git a/toolchain/zig_cc_toolchain.bzl b/toolchain/zig_cc_toolchain.bzl
-index 72fa0c2..ed9b9f8 100644
+index 72fa0c2..a1b2c3d 100644
 --- a/toolchain/zig_cc_toolchain.bzl
 +++ b/toolchain/zig_cc_toolchain.bzl
-@@ -161,12 +161,95 @@ def _zig_cc_toolchain_config_impl(ctx):
+@@ -8,6 +8,7 @@ load(
+     "flag_set",
+     "tool",
+     "tool_path",
++    "variable_with_value",
+ )
+ load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
+ load("@rules_cc//cc/toolchains:cc_toolchain_config_info.bzl", "CcToolchainConfigInfo")
+@@ -161,12 +162,237 @@ def _zig_cc_toolchain_config_impl(ctx):
          ],
      )
  
@@ -81,6 +89,11 @@ index 72fa0c2..ed9b9f8 100644
 +                ),
 +            )
 +        else:
++            link_and_lto_actions = all_link_actions + [
++                ACTION_NAMES.lto_index_for_dynamic_library,
++                ACTION_NAMES.lto_index_for_executable,
++                ACTION_NAMES.lto_index_for_nodeps_dynamic_library,
++            ]
 +            dynamic_linking_features.append(
 +                feature(
 +                    name = "soname",
@@ -98,16 +111,153 @@ index 72fa0c2..ed9b9f8 100644
 +                    ],
 +                ),
 +            )
++            # Zig CC passes --as-needed by default on Linux, which drops shared
++            # libraries that are only referenced transitively by another shared
++            # library (standard in Bazel's dynamic cc_library linking model).
++            # Define libraries_to_link, user_link_flags, and legacy_link_flags
++            # immediately after no_as_needed so -Wl,--no-as-needed precedes all
++            # -l<lib> inputs (rules_cc otherwise prepends legacy features first).
 +            dynamic_linking_features.append(
 +                feature(
 +                    name = "no_as_needed",
 +                    enabled = True,
 +                    flag_sets = [
 +                        flag_set(
-+                            actions = all_link_actions,
++                            actions = link_and_lto_actions,
 +                            flag_groups = [
 +                                flag_group(
 +                                    flags = ["-Wl,--no-as-needed"],
++                                ),
++                            ],
++                        ),
++                    ],
++                ),
++            )
++            dynamic_linking_features.append(
++                feature(
++                    name = "libraries_to_link",
++                    flag_sets = [
++                        flag_set(
++                            actions = link_and_lto_actions,
++                            flag_groups = [
++                                flag_group(
++                                    expand_if_true = "thinlto_param_file",
++                                    flags = ["-Wl,@%{thinlto_param_file}"],
++                                ),
++                                flag_group(
++                                    expand_if_available = "libraries_to_link",
++                                    iterate_over = "libraries_to_link",
++                                    flag_groups = [
++                                        flag_group(
++                                            expand_if_equal = variable_with_value(
++                                                "libraries_to_link.type",
++                                                "object_file_group",
++                                            ),
++                                            expand_if_false = "libraries_to_link.is_whole_archive",
++                                            flags = ["-Wl,--start-lib"],
++                                        ),
++                                        flag_group(
++                                            expand_if_true = "libraries_to_link.is_whole_archive",
++                                            expand_if_equal = variable_with_value(
++                                                "libraries_to_link.type",
++                                                "static_library",
++                                            ),
++                                            flags = ["-Wl,-whole-archive"],
++                                        ),
++                                        flag_group(
++                                            expand_if_equal = variable_with_value(
++                                                "libraries_to_link.type",
++                                                "object_file_group",
++                                            ),
++                                            iterate_over = "libraries_to_link.object_files",
++                                            flags = ["%{libraries_to_link.object_files}"],
++                                        ),
++                                        flag_group(
++                                            expand_if_equal = variable_with_value(
++                                                "libraries_to_link.type",
++                                                "object_file",
++                                            ),
++                                            flags = ["%{libraries_to_link.name}"],
++                                        ),
++                                        flag_group(
++                                            expand_if_equal = variable_with_value(
++                                                "libraries_to_link.type",
++                                                "interface_library",
++                                            ),
++                                            flags = ["%{libraries_to_link.name}"],
++                                        ),
++                                        flag_group(
++                                            expand_if_equal = variable_with_value(
++                                                "libraries_to_link.type",
++                                                "static_library",
++                                            ),
++                                            flags = ["%{libraries_to_link.name}"],
++                                        ),
++                                        flag_group(
++                                            expand_if_equal = variable_with_value(
++                                                "libraries_to_link.type",
++                                                "dynamic_library",
++                                            ),
++                                            flags = ["-l%{libraries_to_link.name}"],
++                                        ),
++                                        flag_group(
++                                            expand_if_equal = variable_with_value(
++                                                "libraries_to_link.type",
++                                                "versioned_dynamic_library",
++                                            ),
++                                            flags = ["-l:%{libraries_to_link.name}"],
++                                        ),
++                                        flag_group(
++                                            expand_if_true = "libraries_to_link.is_whole_archive",
++                                            expand_if_equal = variable_with_value(
++                                                "libraries_to_link.type",
++                                                "static_library",
++                                            ),
++                                            flags = ["-Wl,-no-whole-archive"],
++                                        ),
++                                        flag_group(
++                                            expand_if_equal = variable_with_value(
++                                                "libraries_to_link.type",
++                                                "object_file_group",
++                                            ),
++                                            expand_if_false = "libraries_to_link.is_whole_archive",
++                                            flags = ["-Wl,--end-lib"],
++                                        ),
++                                    ],
++                                ),
++                            ],
++                        ),
++                    ],
++                ),
++            )
++            dynamic_linking_features.append(
++                feature(
++                    name = "user_link_flags",
++                    flag_sets = [
++                        flag_set(
++                            actions = link_and_lto_actions,
++                            flag_groups = [
++                                flag_group(
++                                    expand_if_available = "user_link_flags",
++                                    iterate_over = "user_link_flags",
++                                    flags = ["%{user_link_flags}"],
++                                ),
++                            ],
++                        ),
++                    ],
++                ),
++            )
++            dynamic_linking_features.append(
++                feature(
++                    name = "legacy_link_flags",
++                    flag_sets = [
++                        flag_set(
++                            actions = link_and_lto_actions,
++                            flag_groups = [
++                                flag_group(
++                                    expand_if_available = "legacy_link_flags",
++                                    iterate_over = "legacy_link_flags",
++                                    flags = ["%{legacy_link_flags}"],
 +                                ),
 +                            ],
 +                        ),
