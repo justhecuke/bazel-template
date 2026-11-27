@@ -24,6 +24,14 @@ build:windows --nolegacy_external_runfiles
 # hermetic x86_64-pc-windows-gnu toolchain instead of the C++ toolchain wrapper.
 build:windows --@rules_rust//rust/settings:toolchain_linker_preference=rust
 
+# Linux-specific settings
+# Zig CC statically links libc++/libc++abi/libunwind into every shared library,
+# duplicating C++ runtime state and breaking exception propagation across
+# dynamically linked cc_library (.so) boundaries. Link cc_library targets
+# statically while still linking explicit shared libraries (e.g. Rust cdylibs)
+# dynamically.
+build:linux --dynamic_mode=off
+
 # Linting settings
 # To run linting: bazel build --config=lint //...
 build:lint --aspects=//tools:lint.bzl%ruff,@rules_rust//rust:defs.bzl%rust_clippy_aspect,@rules_rust//rust:defs.bzl%rustfmt_aspect
